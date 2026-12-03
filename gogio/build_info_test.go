@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"reflect"
+	"testing"
+)
 
 func TestAppID(t *testing.T) {
 	t.Parallel()
@@ -66,6 +69,22 @@ func TestQuoteArg(t *testing.T) {
 	} {
 		if got := quoteArg(in); got != want {
 			t.Errorf("quoteArg(%q) = %s, want %s", in, got, want)
+		}
+	}
+}
+
+func TestParseShortcuts(t *testing.T) {
+	cuts, err := parseShortcuts("visor-stop:Stop visor, visor-restart:Restart visor")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []androidShortcut{{"visor-stop", "Stop visor"}, {"visor-restart", "Restart visor"}}
+	if !reflect.DeepEqual(cuts, want) {
+		t.Errorf("got %v, want %v", cuts, want)
+	}
+	for _, bad := range []string{"nolabel", "bad id:Label", "id:"} {
+		if _, err := parseShortcuts(bad); err == nil {
+			t.Errorf("%q: no error", bad)
 		}
 	}
 }

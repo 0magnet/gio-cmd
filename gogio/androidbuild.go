@@ -5,6 +5,7 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -55,6 +56,8 @@ type manifestData struct {
 	PackageQueries []string
 	// Foreground declares the service app.StartForeground starts.
 	Foreground bool
+	// Shortcuts adds the launcher shortcuts in res/xml/shortcuts.xml.
+	Shortcuts bool
 }
 
 const (
@@ -429,6 +432,9 @@ func exeAndroid(tmpDir string, tools *androidTools, bi *buildInfo, extraJars, pe
 	if err != nil {
 		return err
 	}
+	if err := writeShortcuts(resDir, bi, iconSnip != ""); err != nil {
+		return err
+	}
 	resZip := filepath.Join(tmpDir, "resources.zip")
 	aapt2 := filepath.Join(tools.buildtools, "aapt2")
 	_, err = runCmd(exec.Command(
@@ -455,6 +461,7 @@ func exeAndroid(tmpDir string, tools *androidTools, bi *buildInfo, extraJars, pe
 		Schemes:        bi.schemes,
 		PackageQueries: bi.packageQueries,
 		Foreground:     slices.Contains(perms, "foreground"),
+		Shortcuts:      len(bi.shortcuts) > 0,
 	}
 	tmpl, err := template.New("test").Parse(
 		`<?xml version="1.0" encoding="utf-8"?>
@@ -491,6 +498,9 @@ func exeAndroid(tmpDir string, tools *androidTools, bi *buildInfo, extraJars, pe
 				<category android:name="android.intent.category.BROWSABLE"></category>
 				<data android:scheme="{{.}}"></data>
 			</intent-filter>
+			{{end}}
+			{{if .Shortcuts}}
+			<meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
 			{{end}}
 		</activity>
 		{{if .Foreground}}
@@ -1078,4 +1088,47 @@ func (w *errWriter) Write(p []byte) (n int, err error) {
 	n, err = w.w.Write(p)
 	*w.err = err
 	return
+}
+
+// writeShortcuts writes the static launcher shortcuts the manifest names. A
+// shortcut's label must be a string resource, so each gets one. Each opens
+// GioActivity with the URL gio-shortcut://<id>, which reaches the program as
+// an app.URLEvent. https://developer.android.com/develop/ui/views/launch/shortcuts/creating-shortcuts#static
+func writeShortcuts(resDir string, bi *buildInfo, icon bool) error {
+	if len(bi.shortcuts) == 0 {
+		return nil
+	}
+	var strs, cuts bytes.Buffer
+	strs.WriteString("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<resources>\n")
+	cuts.WriteString("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<shortcuts xmlns:android=\"http://schemas.android.com/apk/res/android\">\n")
+	for _, c := range bi.shortcuts {
+		label := "gio_shortcut_" + strings.ReplaceAll(c.ID, "-", "_")
+		strs.WriteString(`	<string name="` + label + `">`)
+		if err := xml.EscapeText(&strs, []byte(c.Label)); err != nil {
+			return err
+		}
+		strs.WriteString("</string>\n")
+		iconAttr := ""
+		if icon {
+			iconAttr = "\n\t\tandroid:icon=\"@mipmap/ic_launcher\""
+		}
+		fmt.Fprintf(&cuts, `	<shortcut android:shortcutId="%s" android:enabled="true"%s
+		android:shortcutShortLabel="@string/%s">
+		<intent android:action="android.intent.action.VIEW"
+			android:targetPackage="%s"
+			android:targetClass="org.gioui.GioActivity"
+			android:data="gio-shortcut://%s" />
+	</shortcut>
+`, c.ID, iconAttr, label, bi.appID, c.ID)
+	}
+	strs.WriteString("</resources>\n")
+	cuts.WriteString("</shortcuts>\n")
+	xmlDir := filepath.Join(resDir, "xml")
+	if err := os.MkdirAll(xmlDir, 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(xmlDir, "shortcuts.xml"), cuts.Bytes(), 0o660); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(resDir, "values", "shortcuts.xml"), strs.Bytes(), 0o660)
 }

@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"unicode"
@@ -33,6 +34,7 @@ type buildInfo struct {
 	notaryTeamID   string
 	schemes        []string
 	packageQueries []string
+	shortcuts      []androidShortcut
 }
 
 type Semver struct {
@@ -55,6 +57,10 @@ func newBuildInfo(pkgPath string) (*buildInfo, error) {
 		appName = *name
 	}
 	ver, err := parseSemver(*version)
+	if err != nil {
+		return nil, err
+	}
+	cuts, err := parseShortcuts(*shortcuts)
 	if err != nil {
 		return nil, err
 	}
@@ -82,6 +88,7 @@ func newBuildInfo(pkgPath string) (*buildInfo, error) {
 		notaryTeamID:   *notaryTeamID,
 		schemes:        getCommaList(*schemes),
 		packageQueries: getCommaList(*pkgQueries),
+		shortcuts:      cuts,
 	}
 	return bi, nil
 }
@@ -237,3 +244,26 @@ func quoteArg(s string) string {
 		return `"` + s + `"`
 	}
 }
+
+// androidShortcut is one entry of the launcher icon's long-press menu. Choosing
+// it opens the app with the URL gio-shortcut://<id>, an app.URLEvent.
+type androidShortcut struct {
+	ID    string
+	Label string
+}
+
+// parseShortcuts reads -shortcuts, a comma separated list of id:label.
+func parseShortcuts(s string) ([]androidShortcut, error) {
+	var cuts []androidShortcut
+	for _, v := range getCommaList(s) {
+		id, label, ok := strings.Cut(v, ":")
+		id, label = strings.TrimSpace(id), strings.TrimSpace(label)
+		if !ok || label == "" || !shortcutIDPattern.MatchString(id) {
+			return nil, fmt.Errorf("-shortcuts: %q is not id:label with an id of letters, digits, '-' and '_'", v)
+		}
+		cuts = append(cuts, androidShortcut{ID: id, Label: label})
+	}
+	return cuts, nil
+}
+
+var shortcutIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
