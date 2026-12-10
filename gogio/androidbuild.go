@@ -56,6 +56,8 @@ type manifestData struct {
 	PackageQueries []string
 	// Foreground declares the service app.StartForeground starts.
 	Foreground bool
+	// Documents declares the provider app.DocumentsProviderSet answers for.
+	Documents bool
 	// Shortcuts adds the launcher shortcuts in res/xml/shortcuts.xml.
 	Shortcuts bool
 }
@@ -461,6 +463,7 @@ func exeAndroid(tmpDir string, tools *androidTools, bi *buildInfo, extraJars, pe
 		Schemes:        bi.schemes,
 		PackageQueries: bi.packageQueries,
 		Foreground:     slices.Contains(perms, "foreground"),
+		Documents:      slices.Contains(perms, "documents"),
 		Shortcuts:      len(bi.shortcuts) > 0,
 	}
 	tmpl, err := template.New("test").Parse(
@@ -510,6 +513,17 @@ func exeAndroid(tmpDir string, tools *androidTools, bi *buildInfo, extraJars, pe
 			<property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
 				android:value="Keeps the app running in the background, as the app asked"/>
 		</service>
+		{{end}}
+		{{if .Documents}}
+		<provider android:name="org.gioui.GioDocumentsProvider"
+			android:authorities="{{.AppID}}.documents"
+			android:exported="true"
+			android:grantUriPermissions="true"
+			android:permission="android.permission.MANAGE_DOCUMENTS">
+			<intent-filter>
+				<action android:name="android.content.action.DOCUMENTS_PROVIDER"/>
+			</intent-filter>
+		</provider>
 		{{end}}
 	</application>
 </manifest>`)
