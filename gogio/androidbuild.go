@@ -44,11 +44,15 @@ type errWriter struct {
 var exeSuffix string
 
 type manifestData struct {
-	AppID          string
-	Version        Semver
-	MinSDK         int
-	TargetSDK      int
-	Permissions    []string
+	AppID       string
+	Version     Semver
+	MinSDK      int
+	TargetSDK   int
+	Permissions []string
+	// PermissionsMaxSDK holds the maxSdkVersion of a permission that has one.
+	PermissionsMaxSDK map[string]int
+	// LegacyStorage asks Android 10 for file path access to shared storage.
+	LegacyStorage  bool
 	Features       []string
 	IconSnip       string
 	AppName        string
@@ -311,15 +315,16 @@ func archiveAndroid(tmpDir string, bi *buildInfo, perms []string) (err error) {
 	// Disable input emulation on ChromeOS.
 	manifest := aarw.Create("AndroidManifest.xml")
 	manifestSrc := manifestData{
-		AppID:       bi.appID,
-		MinSDK:      bi.minsdk,
-		Permissions: permissions,
-		Features:    features,
+		AppID:             bi.appID,
+		MinSDK:            bi.minsdk,
+		Permissions:       permissions,
+		PermissionsMaxSDK: getPermissionsMaxSDK(perms),
+		Features:          features,
 	}
 	tmpl, err := template.New("manifest").Parse(
 		`<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="{{.AppID}}">
         <uses-sdk android:minSdkVersion="{{.MinSDK}}"/>
-{{range .Permissions}}	<uses-permission android:name="{{.}}"/>
+{{range .Permissions}}	<uses-permission android:name="{{.}}"{{with index $.PermissionsMaxSDK .}} android:maxSdkVersion="{{.}}"{{end}}/>
 {{end}}{{range .Features}}	<uses-feature android:{{.}} android:required="false"/>
 {{end}}</manifest>
 `)
@@ -452,19 +457,21 @@ func exeAndroid(tmpDir string, tools *androidTools, bi *buildInfo, extraJars, pe
 	permissions, features := getPermissions(perms)
 	appName := UppercaseName(bi.name)
 	manifestSrc := manifestData{
-		AppID:          bi.appID,
-		Version:        bi.version,
-		MinSDK:         minSDK,
-		TargetSDK:      targetSDK,
-		Permissions:    permissions,
-		Features:       features,
-		IconSnip:       iconSnip,
-		AppName:        appName,
-		Schemes:        bi.schemes,
-		PackageQueries: bi.packageQueries,
-		Foreground:     slices.Contains(perms, "foreground"),
-		Documents:      slices.Contains(perms, "documents"),
-		Shortcuts:      len(bi.shortcuts) > 0,
+		AppID:             bi.appID,
+		Version:           bi.version,
+		MinSDK:            minSDK,
+		TargetSDK:         targetSDK,
+		Permissions:       permissions,
+		PermissionsMaxSDK: getPermissionsMaxSDK(perms),
+		LegacyStorage:     legacyStorage(perms),
+		Features:          features,
+		IconSnip:          iconSnip,
+		AppName:           appName,
+		Schemes:           bi.schemes,
+		PackageQueries:    bi.packageQueries,
+		Foreground:        slices.Contains(perms, "foreground"),
+		Documents:         slices.Contains(perms, "documents"),
+		Shortcuts:         len(bi.shortcuts) > 0,
 	}
 	tmpl, err := template.New("test").Parse(
 		`<?xml version="1.0" encoding="utf-8"?>
@@ -480,9 +487,9 @@ func exeAndroid(tmpDir string, tools *androidTools, bi *buildInfo, extraJars, pe
     </queries>
 	{{end}}
 	<uses-sdk android:minSdkVersion="{{.MinSDK}}" android:targetSdkVersion="{{.TargetSDK}}" />
-{{range .Permissions}}	<uses-permission android:name="{{.}}"/>
+{{range .Permissions}}	<uses-permission android:name="{{.}}"{{with index $.PermissionsMaxSDK .}} android:maxSdkVersion="{{.}}"{{end}}/>
 {{end}}{{range .Features}}	<uses-feature android:{{.}} android:required="false"/>
-{{end}}	<application {{.IconSnip}} android:label="{{.AppName}}">
+{{end}}	<application {{.IconSnip}} android:label="{{.AppName}}"{{if .LegacyStorage}} android:requestLegacyExternalStorage="true"{{end}}>
 		<activity android:name="org.gioui.GioActivity"
 			android:label="{{.AppName}}"
 			android:theme="@style/Theme.GioApp"
@@ -922,6 +929,33 @@ func getPermissions(ps []string) ([]string, []string) {
 		}
 	}
 	return permissions, features
+}
+
+// getPermissionsMaxSDK returns the API level limit of each permission of ps
+// that has one, leaving out a permission another of ps declares unlimited.
+func getPermissionsMaxSDK(ps []string) map[string]int {
+	limits := make(map[string]int)
+	unlimited := make(map[string]bool)
+	for _, perm := range ps {
+		for _, x := range AndroidPermissions[perm] {
+			if limit, ok := AndroidPermissionsMaxSDK[perm][x]; ok {
+				if limit > limits[x] {
+					limits[x] = limit
+				}
+			} else {
+				unlimited[x] = true
+			}
+		}
+	}
+	for x := range unlimited {
+		delete(limits, x)
+	}
+	return limits
+}
+
+// legacyStorage reports whether one of ps needs requestLegacyExternalStorage.
+func legacyStorage(ps []string) bool {
+	return slices.ContainsFunc(ps, func(p string) bool { return AndroidLegacyStorage[p] })
 }
 
 func latestPlatform(sdk string) (string, int, error) {
